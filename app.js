@@ -267,6 +267,11 @@ function linkName(u) {               // nome leggibile di un link, per i messagg
   try { n = decodeURIComponent(n); } catch (e) {}
   return n || u;
 }
+function viewerUrl(u) {              // alcuni Doc linkano l'anteprima: .../viewer?url=<indirizzo vero>
+  var m = /(?:\/viewer|\/gview)\?[^#]*\burl=([^&]+)/.exec(u);
+  if (!m) return u;
+  try { return decodeURIComponent(m[1]); } catch (e) { return u; }
+}
 // L'export reale di Google scrive font-size:11pt dentro ogni tag (style="..."), non solo nelle classi:
 // qui pt -> rem (11pt = 1rem) così A-/A+ e il pinch scalano tutto. Al salvataggio si torna ai pt.
 function ptToRemHtml(h) {
@@ -486,7 +491,10 @@ async function loadFolder(id) {
       if (pinned) { pinned.meta = r[0]; pinned.children = r[1]; pinned.savedAt = Date.now(); DB.put("folders", pinned); }
       DB.put("lists", { id: id, meta: r[0], children: r[1], t: Date.now() });
       return { meta: r[0], children: r[1], live: true };
-    } catch (e) { if (!cached || !isNetErr(e)) throw e; }
+    } catch (e) {
+      if (!cached) throw isNetErr(e) ? new AppError("Questa cartella non è stata scaricata per l'offline.") : e;
+      if (!isNetErr(e)) throw e;
+    }
   }
   if (cached) return { meta: cached.meta, children: cached.children, live: false, savedAt: cached.savedAt || cached.t };
   throw new AppError("Questa cartella non è stata scaricata per l'offline.");
@@ -511,7 +519,10 @@ async function loadFile(id) {
       if (cached) DB.put("files", rec);            // tiene aggiornata la copia offline
       rec.live = true;
       return rec;
-    } catch (e) { if (!cached || !isNetErr(e)) throw e; }
+    } catch (e) {
+      if (!cached) throw isNetErr(e) ? new AppError("Questo file non è stato scaricato per l'offline: apri il documento online e premi ⬇.") : e;
+      if (!isNetErr(e)) throw e;
+    }
   }
   if (cached) { cached.live = false; return cached; }
   throw new AppError("Questo file non è stato scaricato per l'offline.");
@@ -693,7 +704,9 @@ async function showFile(id, seq) {
   // nei documenti niente barra del percorso: serve spazio per leggere (c'è il tasto indietro)
   if (r.html !== undefined) {
     chrome(m.name, ["bMinus", "bPlus"].concat(r.live ? ["bEdit", "bOffline"] : []));
-    return renderDoc(r.html);
+    renderDoc(r.html);
+    if (!r.live) warnMissing(r.html, seq);            // copia offline: dice quali link non ci sono
+    return;
   }
   chrome(m.name, ["bMinus", "bPlus"].concat(r.live ? ["bOffline"] : []));
   var type = r.blob.type && r.blob.type !== "application/octet-stream" ? r.blob.type : m.mimeType;
@@ -929,6 +942,7 @@ async function makeOffline(rootId) {
   var seen = {}, n = 0, skipped = [];
   var pin = rootId;
   function tick(name) { if (stopReq) throw new AppError("Download interrotto"); progress("Scarico (" + (++n) + "): " + name); }
+  function skip(msg) { if (skipped.indexOf(msg) < 0) skipped.push(msg); }
 
   async function saveFile(m, linkDepth) {
     if (seen[m.id]) return; seen[m.id] = 1;
@@ -943,46 +957,58 @@ async function makeOffline(rootId) {
       if (linkDepth < 3) {
         var links = docLinks(rec.html);
         for (var i = 0; i < links.length; i++) {
-          var l = links[i];
-          if (l.t === "x") { await saveExt(l); continue; }
-          if (seen[l.id]) continue;
-          var lm;
-          try { lm = await dMeta(l.id); } catch (e) { if (isNetErr(e)) throw e; skipped.push(l.text || linkName(l.url)); continue; }
-          var t = target(lm);
-          if (t.id !== lm.id) { try { lm = await dMeta(t.id); } catch (e) { skipped.push(l.text || linkName(l.url)); continue; } }
-          if (seen[lm.id]) continue;
-          if (lm.mimeType === FOLDER) await saveFolder(lm, 0);   // cartella linkata: solo il primo livello
-          else await saveFile(lm, linkDepth + 1);
+          var l = links[i], label = l.text || linkName(l.url);
+          try {
+            if (l.t === "x") { await saveExt(l); continue; }
+            if (seen[l.id]) continue;
+            var lm = await dMeta(l.id);
+            var t = target(lm);
+            if (t.id !== lm.id) lm = await dMeta(t.id);      // scorciatoia di Drive: si scarica il bersaglio
+            if (seen[lm.id]) continue;
+            if (lm.mimeType === FOLDER) await saveFolder(lm, 0);   // cartella linkata: solo il primo livello
+            else await saveFile(lm, linkDepth + 1);
+          } catch (e) {
+            if (isNetErr(e)) throw e;                        // rete assente: meglio fermarsi che salvare a metà
+            skip(label + " (" + ((e && (e.kind || e.message)) || "errore") + ")");
+          }
         }
       }
     } else {
-      if (m.size && +m.size > MAX_FILE) { skipped.push(m.name + " (troppo grande)"); return; }
+      if (m.size && +m.size > MAX_FILE) { skip(m.name + " (troppo grande)"); return; }
       if (!(old && old.blob && old.meta && old.meta.modifiedTime === m.modifiedTime)) rec.blob = await dBlob(m);
       await DB.put("files", rec);
     }
   }
-  // Link esterno a uno spartito (PDF/immagine fuori da Drive): si salva solo se il sito lo permette;
-  // se il file è già salvato non si riscarica (l'indirizzo è la chiave: niente doppioni).
+  // Link esterno a uno spartito (PDF/immagine fuori da Drive): si salva se il sito lo permette.
+  // Se l'indirizzo non ha estensione si guarda il tipo dichiarato dal sito (spesso è comunque un PDF).
+  // L'id viene dall'indirizzo: lo stesso link non si salva mai due volte.
   async function saveExt(l) {
-    var mime = extMime(l.url);
-    if (!mime) return;                                     // pagina web: offline non si può consultare
-    var id = extId(l.url), name = l.text || linkName(l.url);
+    var id = extId(l.url), name = l.text || linkName(l.url), url = viewerUrl(l.url);
     if (seen[id]) return; seen[id] = 1;
-    tick(name);
     var old = await DB.get("files", id);
+    if (old && old.blob && old.ext === l.url) {                  // già scaricato: solo il segnaposto
+      await DB.put("files", addPin(old, pin));
+      return;
+    }
+    tick(name);
+    var r;
+    try { r = await fetch(url, { credentials: "omit" }); } catch (e) { skip(name + " (sito non scaricabile)"); return; }
+    if (!r.ok) { skip(name + " (errore " + r.status + ")"); return; }
+    var ct = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    var mime = extMime(url) || extMime(l.url);
+    if (ct === "text/html") { skip(name + " (pagina web)"); return; }
+    if (!mime) {
+      if (ct === "application/pdf" || /^image\//.test(ct)) mime = ct;
+      else return;                                              // non è uno spartito: niente da salvare
+    }
+    var len = +(r.headers.get("content-length") || 0);
+    if (len > MAX_FILE) { skip(name + " (troppo grande)"); return; }
+    var blob = await r.blob();
+    if (blob.size > MAX_FILE) { skip(name + " (troppo grande)"); return; }
     var rec = addPin(old || { id: id }, pin);
     rec.ext = l.url; rec.savedAt = Date.now();
     rec.meta = { id: id, name: name, mimeType: mime };
-    if (!(old && old.blob && old.ext === l.url)) {
-      var r;
-      try { r = await fetch(l.url); } catch (e) { skipped.push(name + " (sito non scaricabile)"); return; }
-      if (!r.ok) { skipped.push(name + " (" + r.status + ")"); return; }
-      var len = +(r.headers.get("content-length") || 0);
-      if (len > MAX_FILE) { skipped.push(name + " (troppo grande)"); return; }
-      rec.blob = await r.blob();
-      if (rec.blob.size > MAX_FILE) { skipped.push(name + " (troppo grande)"); return; }
-      if (rec.blob.type && rec.blob.type !== "application/octet-stream") rec.meta.mimeType = rec.blob.type;
-    }
+    rec.blob = blob;
     await DB.put("files", rec);
     extRemember(l.url, id);
   }
@@ -1030,8 +1056,31 @@ async function removePin(pin) {
 async function doOffline(id) {
   try {
     var r = await makeOffline(id);
-    info("Disponibile offline ✔ (" + r.n + " elementi)" + (r.skipped.length ? " — saltati: " + esc(r.skipped.join(", ")) : ""));
+    var msg = "Disponibile offline ✔ (" + r.n + " elementi)";
+    if (r.skipped.length)                                  // nomi e motivo: si capisce subito cosa manca e perché
+      msg += '<br><span class="err">Non scaricati (' + r.skipped.length + "): " +
+        esc(r.skipped.slice(0, 10).join(", ")) + (r.skipped.length > 10 ? " …" : "") + "</span>";
+    if (cur.kind === "file") await route();                // ridisegna il Doc: i link ora puntano alle copie locali
+    info(msg);
   } catch (e) { progress(""); info('<span class="err">' + esc(e.message || e) + "</span>"); }
+}
+
+// Offline: elenca i link del Doc che non hanno una copia locale (così si vede subito cosa manca)
+async function warnMissing(html, seq) {
+  var links = docLinks(html), miss = [];
+  for (var i = 0; i < links.length; i++) {
+    var l = links[i], id = l.t === "x" ? extIdx[l.url] : l.id;
+    if (!id) {                                                        // link esterno non salvato
+      if (l.t === "x" && !extMime(viewerUrl(l.url))) continue;         // semplice pagina web: non serve segnalarla
+      miss.push(l.text || linkName(l.url));
+      continue;
+    }
+    if (!(await DB.get("files", id)) && !(await DB.get("folders", id))) miss.push(l.text || linkName(l.url));
+  }
+  if (seq !== navSeq || !miss.length) return;
+  var b = $("#info");
+  info((b.innerHTML ? b.innerHTML + "<br>" : "") + '<span class="err">Non disponibili offline (' + miss.length + "): " +
+    esc(miss.slice(0, 6).join(", ")) + (miss.length > 6 ? " …" : "") + "</span>");
 }
 
 async function showOffline(seq) {

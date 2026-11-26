@@ -10,6 +10,8 @@ su un tablet vecchio (Firefox 68, Android 4.4). Gira **solo sul tablet**: non se
 - **⬇ Offline**: scarica la cartella o il Doc aperto, **più tutto ciò che è linkato dentro**
   (anche se sta in altre cartelle, e anche i PDF/immagini su altri siti quando il sito lo permette).
   Poi funziona senza Wi‑Fi. Niente doppioni: ciò che è già scaricato non si riscarica.
+  A fine download l'app dice **cosa non è riuscita a scaricare e perché** (link rotto, pagina web, sito
+  che vieta la lettura, file troppo grande); offline, aprendo un Doc, elenca i link che non ci sono.
 - Tema chiaro/scuro (◐)
 - Schermo intero: parte da solo al primo tocco dopo l'apertura (Firefox non lo permette senza un tocco).
   Il pulsante ⛶ passa fra: normale → intero → intero senza barra (☰ in alto a destra la fa riapparire).

@@ -21,6 +21,7 @@ window.SPARTITI_MOCK = function () {
     '<p><span class="c3">Stesso file, link diverso: <a href="https://drive.google.com/open?id=pdf1">pdf1 di nuovo</a></span></p>' +
     '<p><span class="c3">Fuori da Drive: <a href="' + extUrl + '">space oddity (sito)</a></span></p>' +
     '<p><span class="c3">Non raggiungibile: <a href="http://127.0.0.1:9/musica/manca.pdf">manca.pdf</a></span></p>' +
+    '<p><span class="c3">Link rotto: <a href="https://drive.google.com/file/d/NONEsiste/view">Fantasmi</a></span></p>' +
     '<p><span class="c3">Sito esterno: <a href="https://example.com">example.com</a></span></p></body></html>';
   var doc2 = '<html><head><style type="text/css">p{margin:0;color:#000000}</style></head>' +
     '<body class="c5 doc-content"><p><span>SPARTITO 2</span></p>' +
