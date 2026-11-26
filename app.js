@@ -705,7 +705,7 @@ async function showFile(id, seq) {
   if (r.html !== undefined) {
     chrome(m.name, ["bMinus", "bPlus"].concat(r.live ? ["bEdit", "bOffline"] : []));
     renderDoc(r.html);
-    if (!r.live) warnMissing(r.html, seq);            // copia offline: dice quali link non ci sono
+    if (!r.live) warnMissing(seq);                    // copia offline: segna cosa c'è e cosa manca
     return;
   }
   chrome(m.name, ["bMinus", "bPlus"].concat(r.live ? ["bOffline"] : []));
@@ -939,9 +939,10 @@ async function cacheImages(html) {
 async function makeOffline(rootId) {
   if (navigator.storage && navigator.storage.persist) { try { await navigator.storage.persist(); } catch (e) {} }
   stopReq = false;
-  var seen = {}, n = 0, skipped = [];
+  var seen = {}, n = 0, skipped = [], saved = [];
   var pin = rootId;
   function tick(name) { if (stopReq) throw new AppError("Download interrotto"); progress("Scarico (" + (++n) + "): " + name); }
+  function done(name) { saved.push(name); }
   function skip(msg) { if (skipped.indexOf(msg) < 0) skipped.push(msg); }
 
   async function saveFile(m, linkDepth) {
@@ -953,6 +954,7 @@ async function makeOffline(rootId) {
     if (m.mimeType === DOC) {
       rec.html = await dExportHtml(m.id);
       await DB.put("files", rec);
+      done(m.name);
       await cacheImages(rec.html);
       if (linkDepth < 3) {
         var links = docLinks(rec.html);
@@ -977,6 +979,7 @@ async function makeOffline(rootId) {
       if (m.size && +m.size > MAX_FILE) { skip(m.name + " (troppo grande)"); return; }
       if (!(old && old.blob && old.meta && old.meta.modifiedTime === m.modifiedTime)) rec.blob = await dBlob(m);
       await DB.put("files", rec);
+      done(m.name);
     }
   }
   // Link esterno a uno spartito (PDF/immagine fuori da Drive): si salva se il sito lo permette.
@@ -988,6 +991,7 @@ async function makeOffline(rootId) {
     var old = await DB.get("files", id);
     if (old && old.blob && old.ext === l.url) {                  // già scaricato: solo il segnaposto
       await DB.put("files", addPin(old, pin));
+      done(name);
       return;
     }
     tick(name);
@@ -1011,6 +1015,7 @@ async function makeOffline(rootId) {
     rec.blob = blob;
     await DB.put("files", rec);
     extRemember(l.url, id);
+    done(name);
   }
   async function saveFolder(m, depthLeft) {
     if (seen["d:" + m.id]) return; seen["d:" + m.id] = 1;
@@ -1020,13 +1025,16 @@ async function makeOffline(rootId) {
     var rec = addPin(old || { id: m.id }, pin);
     rec.meta = m; rec.children = kids; rec.savedAt = Date.now();
     await DB.put("folders", rec);
+    done(m.name);
+    var subs = 0;
     for (var i = 0; i < kids.length; i++) {
       var k = kids[i], t = target(k);
       var km = t.id === k.id ? k : await dMeta(t.id).catch(function () { return null; });
       if (!km) continue;
-      if (km.mimeType === FOLDER) { if (depthLeft > 0) await saveFolder(km, depthLeft - 1); }
+      if (km.mimeType === FOLDER) { if (depthLeft > 0) await saveFolder(km, depthLeft - 1); else { seen["d:" + km.id] = 1; subs++; } }
       else await saveFile(km, 0);
     }
+    if (subs) skip("«" + m.name + "»: " + subs + " sottocartelle non scaricate");
   }
 
   var root = await dMeta(rootId);
@@ -1036,7 +1044,7 @@ async function makeOffline(rootId) {
   if (root.mimeType === FOLDER) await saveFolder(root, 8); else await saveFile(root, 0);
   await DB.put("pins", { id: rootId, name: root.name, mimeType: root.mimeType, savedAt: Date.now(), count: n });
   progress("");
-  return { n: n, skipped: skipped };
+  return { n: n, skipped: skipped, saved: saved };
 }
 
 async function removePin(pin) {
@@ -1056,7 +1064,7 @@ async function removePin(pin) {
 async function doOffline(id) {
   try {
     var r = await makeOffline(id);
-    var msg = "Disponibile offline ✔ (" + r.n + " elementi)";
+    var msg = "Disponibile offline ✔ (" + r.saved.length + "): " + esc(r.saved.slice(0, 8).join(", ")) + (r.saved.length > 8 ? ", …" : "");
     if (r.skipped.length)                                  // nomi e motivo: si capisce subito cosa manca e perché
       msg += '<br><span class="err">Non scaricati (' + r.skipped.length + "): " +
         esc(r.skipped.slice(0, 10).join(", ")) + (r.skipped.length > 10 ? " …" : "") + "</span>";
@@ -1065,22 +1073,30 @@ async function doOffline(id) {
   } catch (e) { progress(""); info('<span class="err">' + esc(e.message || e) + "</span>"); }
 }
 
-// Offline: elenca i link del Doc che non hanno una copia locale (così si vede subito cosa manca)
-async function warnMissing(html, seq) {
-  var links = docLinks(html), miss = [];
-  for (var i = 0; i < links.length; i++) {
-    var l = links[i], id = l.t === "x" ? extIdx[l.url] : l.id;
-    if (!id) {                                                        // link esterno non salvato
-      if (l.t === "x" && !extMime(viewerUrl(l.url))) continue;         // semplice pagina web: non serve segnalarla
-      miss.push(l.text || linkName(l.url));
-      continue;
+// Copia offline di un Doc: segna i link che hanno una copia locale (●) ed elenca quelli che non ce l'hanno
+async function warnMissing(seq) {
+  var okCache = {}, missing = [];
+  var as = Array.prototype.slice.call(view.querySelectorAll("#doc a[href]"));
+  for (var i = 0; i < as.length; i++) {
+    var a = as[i], h = a.getAttribute("href") || "", m = h.match(/^#\/([fd])\/(.+)$/), local = false;
+    if (m) {
+      var key = m[1] + m[2];
+      if (!(key in okCache)) okCache[key] = !!(await DB.get(m[1] === "d" ? "folders" : "files", m[2]));
+      local = okCache[key];
     }
-    if (!(await DB.get("files", id)) && !(await DB.get("folders", id))) miss.push(l.text || linkName(l.url));
+    if (local) {
+      var s = document.createElement("span");
+      s.className = "off"; s.textContent = " \u25CF";
+      a.parentNode.insertBefore(s, a.nextSibling);
+    } else if (m || extMime(viewerUrl(h))) {
+      var t = (a.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60) || linkName(h);
+      if (missing.indexOf(t) < 0) missing.push(t);
+    }
   }
-  if (seq !== navSeq || !miss.length) return;
+  if (seq !== navSeq || !missing.length) return;
   var b = $("#info");
-  info((b.innerHTML ? b.innerHTML + "<br>" : "") + '<span class="err">Non disponibili offline (' + miss.length + "): " +
-    esc(miss.slice(0, 6).join(", ")) + (miss.length > 6 ? " …" : "") + "</span>");
+  info((b.innerHTML ? b.innerHTML + "<br>" : "") + '<span class="err">Non disponibili offline (' + missing.length + "): " +
+    esc(missing.slice(0, 6).join(", ")) + (missing.length > 6 ? " …" : "") + "</span>");
 }
 
 async function showOffline(seq) {
