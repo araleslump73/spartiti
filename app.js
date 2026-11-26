@@ -222,13 +222,50 @@ function parseDoc(html) {
   var css = Array.prototype.map.call(d.querySelectorAll("style"), function (s) { return s.textContent; }).join("\n");
   return { d: d, css: css, cls: d.body.className, body: d.body };
 }
-function linkedIds(html) {
-  var out = [];
+function docLinks(html) {   // link del Doc: Drive (t "f"/"d") oppure esterni (t "x"), senza ripetizioni
+  var out = [], seen = {};
   Array.prototype.forEach.call(parseDoc(html).body.querySelectorAll("a[href]"), function (a) {
     var l = mapLink(a.getAttribute("href"));
-    if (l.t !== "x" && out.indexOf(l.id) < 0) out.push(l.id);
+    var k = l.t + ":" + (l.t === "x" ? l.url : l.id);
+    if (seen[k]) return;
+    seen[k] = 1;
+    l.text = (a.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    out.push(l);
   });
   return out;
+}
+
+// Link esterni a spartiti (PDF o immagini fuori da Drive): si salvano per l'offline solo se il sito
+// permette di leggerli da un'altra pagina (CORS); altrimenti restano link da aprire online.
+// L'id locale è ricavato dall'indirizzo, così lo stesso link non viene mai salvato due volte.
+var EXT = "ext:";
+var extIdx = {};                     // url -> id locale: dentro un Doc il link porta al file scaricato
+try { extIdx = JSON.parse(LS.get("extIdx", "{}")) || {}; } catch (e) { extIdx = {}; }
+function extMime(u) {                // "" per le pagine web, che offline non si possono consultare
+  var m = /\.(pdf|png|jpe?g|gif|webp)(?=[?#]|$)/i.exec(u);
+  if (!m) return "";
+  var x = m[1].toLowerCase();
+  return x === "pdf" ? "application/pdf" : "image/" + (x === "jpg" ? "jpeg" : x);
+}
+function extId(u) {
+  var h = 5381;
+  for (var i = 0; i < u.length; i++) h = ((h << 5) + h + u.charCodeAt(i)) | 0;
+  return EXT + (h >>> 0).toString(36) + "-" + u.length.toString(36);
+}
+function extRemember(u, id) {
+  if (extIdx[u] === id) return;
+  extIdx[u] = id;
+  try { LS.set("extIdx", JSON.stringify(extIdx)); } catch (e) {}
+}
+function extForget(u) {
+  if (!(u in extIdx)) return;
+  delete extIdx[u];
+  try { LS.set("extIdx", JSON.stringify(extIdx)); } catch (e) {}
+}
+function linkName(u) {               // nome leggibile di un link, per i messaggi ("saltati: ...")
+  var p = u.split("#")[0].split("?")[0], n = p.slice(p.lastIndexOf("/") + 1);
+  try { n = decodeURIComponent(n); } catch (e) {}
+  return n || u;
 }
 // L'export reale di Google scrive font-size:11pt dentro ogni tag (style="..."), non solo nelle classi:
 // qui pt -> rem (11pt = 1rem) così A-/A+ e il pinch scalano tutto. Al salvataggio si torna ai pt.
@@ -456,6 +493,11 @@ async function loadFolder(id) {
 }
 
 async function loadFile(id) {
+  if (id.indexOf(EXT) === 0) {                 // spartito scaricato da un link esterno: solo la copia locale
+    var e = await DB.get("files", id);
+    if (e) { e.live = false; return e; }
+    throw new AppError("Questo file esterno non è stato scaricato per l'offline.");
+  }
   var cached = await DB.get("files", id);
   if (canTryNet() && (haveToken() || !cached)) {
     try {
@@ -647,14 +689,14 @@ async function showFile(id, seq) {
   if (r.redirect) return location.replace(r.redirect);
   var m = r.meta;
   cur = { kind: "file", id: id, meta: m };
-  if (!r.live) info(staleNote(r.savedAt));
+  if (!r.live && !r.ext) info(staleNote(r.savedAt));
   // nei documenti niente barra del percorso: serve spazio per leggere (c'è il tasto indietro)
   if (r.html !== undefined) {
     chrome(m.name, ["bMinus", "bPlus"].concat(r.live ? ["bEdit", "bOffline"] : []));
     return renderDoc(r.html);
   }
   chrome(m.name, ["bMinus", "bPlus"].concat(r.live ? ["bOffline"] : []));
-  var type = r.blob.type || m.mimeType;
+  var type = r.blob.type && r.blob.type !== "application/octet-stream" ? r.blob.type : m.mimeType;
   if (type === "application/pdf" || m.mimeType.indexOf(GAPPS) === 0) return renderPdf(r.blob, seq);
   var url = URL.createObjectURL(r.blob);
   cur.cleanup = function () { URL.revokeObjectURL(url); };
@@ -675,8 +717,9 @@ function fastDoc(html) {
   var inner = bm[2].replace(/<script[\s\S]*?<\/script>/gi, "")
     .replace(/<a\s([^>]*?)href="([^"]*)"([^>]*)>/g, function (all, pre, href, post) {
       var l = mapLink(href.replace(/&amp;/g, "&"));
-      if (l.t === "x") return "<a " + pre + 'href="' + l.url.replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '"' + post + ' target="_blank" rel="noopener">';
-      return "<a " + pre + 'href="#/' + l.t + "/" + l.id + '"' + post + ">";
+      if (l.t !== "x") return "<a " + pre + 'href="#/' + l.t + "/" + l.id + '"' + post + ">";
+      if (extIdx[l.url]) return "<a " + pre + 'href="#/f/' + extIdx[l.url] + '"' + post + ">";
+      return "<a " + pre + 'href="' + l.url.replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '"' + post + ' target="_blank" rel="noopener">';
     });
   return { css: css, cls: cm ? cm[1] : "", body: inner };
 }
@@ -687,8 +730,10 @@ function renderDoc(html) {
     var p = parseDoc(html);
     Array.prototype.forEach.call(p.body.querySelectorAll("a[href]"), function (a) {
       var l = mapLink(a.getAttribute("href"));
-      if (l.t === "x") { a.setAttribute("href", l.url); a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener"); }
-      else a.setAttribute("href", "#/" + l.t + "/" + l.id);
+      if (l.t === "x") {
+        if (extIdx[l.url]) a.setAttribute("href", "#/f/" + extIdx[l.url]);
+        else { a.setAttribute("href", l.url); a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener"); }
+      } else a.setAttribute("href", "#/" + l.t + "/" + l.id);
     });
     f = { css: p.css, cls: p.cls, body: p.body.innerHTML };
   }
@@ -896,13 +941,16 @@ async function makeOffline(rootId) {
       await DB.put("files", rec);
       await cacheImages(rec.html);
       if (linkDepth < 3) {
-        var ids = linkedIds(rec.html);
-        for (var i = 0; i < ids.length; i++) {
-          if (seen[ids[i]]) continue;
+        var links = docLinks(rec.html);
+        for (var i = 0; i < links.length; i++) {
+          var l = links[i];
+          if (l.t === "x") { await saveExt(l); continue; }
+          if (seen[l.id]) continue;
           var lm;
-          try { lm = await dMeta(ids[i]); } catch (e) { if (isNetErr(e)) throw e; skipped.push(ids[i]); continue; }
+          try { lm = await dMeta(l.id); } catch (e) { if (isNetErr(e)) throw e; skipped.push(l.text || linkName(l.url)); continue; }
           var t = target(lm);
-          if (t.id !== lm.id) { try { lm = await dMeta(t.id); } catch (e) { skipped.push(t.id); continue; } }
+          if (t.id !== lm.id) { try { lm = await dMeta(t.id); } catch (e) { skipped.push(l.text || linkName(l.url)); continue; } }
+          if (seen[lm.id]) continue;
           if (lm.mimeType === FOLDER) await saveFolder(lm, 0);   // cartella linkata: solo il primo livello
           else await saveFile(lm, linkDepth + 1);
         }
@@ -912,6 +960,31 @@ async function makeOffline(rootId) {
       if (!(old && old.blob && old.meta && old.meta.modifiedTime === m.modifiedTime)) rec.blob = await dBlob(m);
       await DB.put("files", rec);
     }
+  }
+  // Link esterno a uno spartito (PDF/immagine fuori da Drive): si salva solo se il sito lo permette;
+  // se il file è già salvato non si riscarica (l'indirizzo è la chiave: niente doppioni).
+  async function saveExt(l) {
+    var mime = extMime(l.url);
+    if (!mime) return;                                     // pagina web: offline non si può consultare
+    var id = extId(l.url), name = l.text || linkName(l.url);
+    if (seen[id]) return; seen[id] = 1;
+    tick(name);
+    var old = await DB.get("files", id);
+    var rec = addPin(old || { id: id }, pin);
+    rec.ext = l.url; rec.savedAt = Date.now();
+    rec.meta = { id: id, name: name, mimeType: mime };
+    if (!(old && old.blob && old.ext === l.url)) {
+      var r;
+      try { r = await fetch(l.url); } catch (e) { skipped.push(name + " (sito non scaricabile)"); return; }
+      if (!r.ok) { skipped.push(name + " (" + r.status + ")"); return; }
+      var len = +(r.headers.get("content-length") || 0);
+      if (len > MAX_FILE) { skipped.push(name + " (troppo grande)"); return; }
+      rec.blob = await r.blob();
+      if (rec.blob.size > MAX_FILE) { skipped.push(name + " (troppo grande)"); return; }
+      if (rec.blob.type && rec.blob.type !== "application/octet-stream") rec.meta.mimeType = rec.blob.type;
+    }
+    await DB.put("files", rec);
+    extRemember(l.url, id);
   }
   async function saveFolder(m, depthLeft) {
     if (seen["d:" + m.id]) return; seen["d:" + m.id] = 1;
@@ -947,7 +1020,8 @@ async function removePin(pin) {
       var r = all[i], k = (r.pins || []).indexOf(pin);
       if (k < 0) continue;
       r.pins.splice(k, 1);
-      if (r.pins.length) await DB.put(s, r); else await DB.del(s, r.id);
+      if (r.pins.length) await DB.put(s, r);
+      else { await DB.del(s, r.id); if (r.ext) extForget(r.ext); }
     }
   }
   await DB.del("pins", pin);

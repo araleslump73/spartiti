@@ -8,7 +8,8 @@ su un tablet vecchio (Firefox 68, Android 4.4). Gira **solo sul tablet**: non se
 - I link nei Doc verso file/cartelle/Doc di Drive si aprono dentro l'app
 - PDF visualizzati nell'app (pdf.js), anche in modalità scura
 - **⬇ Offline**: scarica la cartella o il Doc aperto, **più tutto ciò che è linkato dentro**
-  (anche se sta in altre cartelle). Poi funziona senza Wi‑Fi.
+  (anche se sta in altre cartelle, e anche i PDF/immagini su altri siti quando il sito lo permette).
+  Poi funziona senza Wi‑Fi. Niente doppioni: ciò che è già scaricato non si riscarica.
 - Tema chiaro/scuro (◐)
 - Schermo intero: parte da solo al primo tocco dopo l'apertura (Firefox non lo permette senza un tocco).
   Il pulsante ⛶ passa fra: normale → intero → intero senza barra (☰ in alto a destra la fa riapparire).
