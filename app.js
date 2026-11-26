@@ -996,11 +996,12 @@ async function makeOffline(rootId) {
     }
     tick(name);
     var r;
-    try { r = await fetch(url, { credentials: "omit" }); } catch (e) { skip(name + " (sito non scaricabile)"); return; }
+    try { r = await fetch(url, { credentials: "omit" }); }
+    catch (e) { skip(name + (extMime(url) ? " (sito non scaricabile)" : " (è una pagina web: serve un PDF)")); return; }
     if (!r.ok) { skip(name + " (errore " + r.status + ")"); return; }
     var ct = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     var mime = extMime(url) || extMime(l.url);
-    if (ct === "text/html") { skip(name + " (pagina web)"); return; }
+    if (ct === "text/html") { skip(name + " (è una pagina web: serve un PDF)"); return; }
     if (!mime) {
       if (ct === "application/pdf" || /^image\//.test(ct)) mime = ct;
       else return;                                              // non è uno spartito: niente da salvare

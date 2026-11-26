@@ -13,6 +13,8 @@ su un tablet vecchio (Firefox 68, Android 4.4). Gira **solo sul tablet**: non se
   A fine download l'app dice **cosa ha scaricato** (nomi) e **cosa non è riuscita a scaricare e perché**
   (link rotto, pagina web, sito che vieta la lettura, file troppo grande, sottocartelle non scaricate).
   Offline, aprendo un Doc, i link disponibili hanno un **●** e una riga elenca quelli che mancano.
+  I link a **pagine web** (es. Ultimate‑Guitar) non si possono salvare: il browser non può leggere il
+  contenuto di un altro sito. Per averli offline servono in **PDF**.
 - Tema chiaro/scuro (◐)
 - Schermo intero: parte da solo al primo tocco dopo l'apertura (Firefox non lo permette senza un tocco).
   Il pulsante ⛶ passa fra: normale → intero → intero senza barra (☰ in alto a destra la fa riapparire).
